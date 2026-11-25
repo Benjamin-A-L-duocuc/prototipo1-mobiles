@@ -17,3 +17,9 @@ local.properties
 context(gitignoreit)/
 app/context/
 context/
+
+# Local backend runtime
+backend/.venv/
+backend/data/
+backend/__pycache__/
+backend/.pytest_cache/

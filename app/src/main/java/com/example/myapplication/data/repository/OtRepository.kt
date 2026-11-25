@@ -10,8 +10,10 @@ import com.example.myapplication.model.Equipo
 import com.example.myapplication.model.Evidence
 import com.example.myapplication.model.LocalComercial
 import com.example.myapplication.model.Material
+import com.example.myapplication.model.OutboxOperation
 import com.example.myapplication.model.OT
 import com.example.myapplication.model.OtEvento
+import com.example.myapplication.model.ServerChange
 import com.example.myapplication.model.SyncItem
 import com.example.myapplication.model.Tecnico
 import com.example.myapplication.model.UserSession
@@ -154,4 +156,28 @@ class OtRepository(context: Context) {
     fun setTecnicoActivo(id: Long, activo: Boolean) = dbHelper.setTecnicoActivo(id, activo)
 
     fun setTecnicoDisponible(id: Long, disponible: Boolean) = dbHelper.setTecnicoDisponible(id, disponible)
+
+    fun getPendingOutboxOperations(limit: Int): List<OutboxOperation> = dbHelper.getPendingOutboxOperations(limit)
+
+    fun pendingOutboxCount(): Int = dbHelper.pendingOutboxCount()
+
+    fun hasPendingOutbox(entity: String, entityId: String): Boolean = dbHelper.hasPendingOutbox(entity, entityId)
+
+    fun ackOutboxOperation(opId: String) = dbHelper.ackOutboxOperation(opId)
+
+    fun failOutboxOperation(opId: String, error: String) = dbHelper.failOutboxOperation(opId, error)
+
+    fun getSyncCursor(): Long = dbHelper.getSyncCursor()
+
+    fun setSyncCursor(value: Long) = dbHelper.setSyncCursor(value)
+
+    fun getEntitySnapshot(entity: String, entityId: String): Map<String, Any?>? =
+        dbHelper.getEntitySnapshot(entity, entityId)
+
+    fun setEvidenceRemote(localId: Long, remoteId: String, remotePath: String) =
+        dbHelper.setEvidenceRemote(localId, remoteId, remotePath)
+
+    fun clearSyncItemsAfterSync() = dbHelper.clearSyncItemsAfterSync()
+
+    fun applyServerChanges(changes: List<ServerChange>) = dbHelper.applyServerChanges(changes)
 }

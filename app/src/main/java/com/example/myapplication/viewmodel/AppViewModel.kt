@@ -20,15 +20,21 @@ import com.example.myapplication.model.Material
 import com.example.myapplication.model.OT
 import com.example.myapplication.model.OtEvento
 import com.example.myapplication.model.SyncItem
+import com.example.myapplication.model.SyncOutcome
 import com.example.myapplication.model.Tecnico
 import com.example.myapplication.navigation.Rutas
 import com.example.myapplication.util.NetworkMonitor
+import com.example.myapplication.util.SyncEngine
 import java.io.File
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val repository = OtRepository(application)
     private val networkMonitor = NetworkMonitor(application)
+    private val syncEngine = SyncEngine(repository)
+    private val syncMutex = Mutex()
 
     var currentRole by mutableStateOf("tecnico")
         private set
@@ -90,8 +96,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     var equipment by mutableStateOf<List<Equipo>>(emptyList())
         private set
 
-    val pending: Int
-        get() = syncItems.size
+    var pending by mutableStateOf(repository.pendingOutboxCount())
+        private set
+
+    var syncStatus by mutableStateOf("Los cambios se guardan localmente hasta sincronizar.")
+        private set
 
     var selectedOtId by mutableStateOf("")
         private set
@@ -131,9 +140,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         refreshCatalogs()
         selectedOtId = visibleOts.firstOrNull()?.id ?: otList.firstOrNull()?.id.orEmpty()
         refreshSelectedOtData()
+        var wasOnline = networkMonitor.isOnline.value
         viewModelScope.launch {
             networkMonitor.isOnline.collect { isOnline ->
                 connection = if (isOnline) "online" else "offline"
+                if (isOnline && !wasOnline && pending > 0) {
+                    syncStatus = "Conexión restablecida; sincronizando cambios pendientes..."
+                    launch { syncAll() }
+                }
+                wasOnline = isOnline
             }
         }
     }
@@ -162,11 +177,17 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         selectedConformity = repository.getConformity(selectedOtId)
     }
 
+    private fun refreshSyncState() {
+        refreshSyncState()
+        pending = repository.pendingOutboxCount()
+    }
+
     private fun refreshCatalogs() {
         technicians = repository.getTecnicos()
         customers = repository.getClientes()
         locations = repository.getLocales()
         equipment = repository.getEquipos()
+        refreshSyncState()
     }
 
     private fun refreshOts() {
@@ -175,12 +196,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             selectedOtId = visibleOts.firstOrNull()?.id ?: otList.firstOrNull()?.id.orEmpty()
         }
         refreshSelectedOtData()
+        refreshSyncState()
     }
 
     fun refreshAll() {
         refreshCatalogs()
         refreshOts()
-        syncItems = repository.getSyncItems()
+        refreshSyncState()
     }
 
     fun login(role: String, username: String = ""): String {
@@ -231,7 +253,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun addNewOt(ot: OT) {
         repository.addOt(ot)
         repository.addEvent(ot.id, "Creación", currentUserUsername, "OT creada")
-        syncItems = repository.getSyncItems()
+        refreshSyncState()
         refreshOts()
     }
 
@@ -260,7 +282,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         repository.assignOt(otId, tecnicoId, programadaPara)
         repository.addEvent(otId, if (ot.tecnicoId == null) "Asignación" else "Reasignación", currentUserUsername, "Asignada a ${tecnico.nombre}")
         repository.addSyncItem("Asignación", "$otId asignada a ${tecnico.nombre}", "asignacion")
-        syncItems = repository.getSyncItems()
+        refreshSyncState()
         refreshOts()
         return null
     }
@@ -272,7 +294,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         repository.acceptOt(id, now)
         repository.addEvent(id, "Aceptación", currentUserUsername, "OT aceptada", now)
         repository.addSyncItem("Aceptación", "$id aceptada por $currentUserName", "aceptacion")
-        syncItems = repository.getSyncItems()
+        refreshSyncState()
         refreshOts()
         return null
     }
@@ -284,7 +306,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         repository.rejectOt(id)
         repository.addEvent(id, "Rechazo", currentUserUsername, motivo.trim())
         repository.addSyncItem("Rechazo", "$id devuelta a asignación", "rechazo")
-        syncItems = repository.getSyncItems()
+        refreshSyncState()
         refreshOts()
         return null
     }
@@ -304,7 +326,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         repository.checkIn(id, timestamp)
         repository.addEvent(id, "Check-in", currentUserUsername, "Check-in registrado con ubicación $source", timestamp)
         repository.addSyncItem("Check-in", "$id iniciado en terreno", "checkin")
-        syncItems = repository.getSyncItems()
+        refreshSyncState()
         refreshOts()
         return null
     }
@@ -352,7 +374,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         repository.addEvent(selectedOtId, "Evidencia", currentUserUsername, "Fotografía adjuntada")
         repository.addSyncItem("Evidencia", "Fotografía adjuntada a $selectedOtId", "camera")
         evidenceList = repository.getEvidence(selectedOtId)
-        syncItems = repository.getSyncItems()
+        refreshSyncState()
     }
 
     fun updateEvidenceComment(evidence: Evidence, comentario: String) {
@@ -378,7 +400,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         repository.closeOt(id, now)
         repository.addEvent(id, "Cierre", currentUserUsername, "Check-out y cierre registrados", now)
         repository.addSyncItem("Cierre", "$id cerrada y lista para conformidad", "cierre")
-        syncItems = repository.getSyncItems()
+        refreshSyncState()
         refreshOts()
         return null
     }
@@ -404,14 +426,23 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         repository.cancelOt(id)
         repository.addEvent(id, "Cancelación", currentUserUsername, motivo.trim())
         repository.addSyncItem("Cancelación", "$id cancelada", "cancelacion")
-        syncItems = repository.getSyncItems()
+        refreshSyncState()
         refreshOts()
         return null
     }
 
-    fun syncAll() {
-        repository.clearSyncQueue()
-        syncItems = emptyList()
+    suspend fun syncAll() {
+        if (connection != "online") {
+            syncStatus = "Sin conexión. Los datos siguen guardados en el dispositivo."
+            return
+        }
+        syncMutex.withLock {
+            syncStatus = "Sincronizando con el microservicio..."
+            val outcome: SyncOutcome = syncEngine.syncNow("acis-${currentUserUsername.ifBlank { "device" }}")
+            if (outcome.ok) repository.clearSyncItemsAfterSync()
+            refreshSyncState()
+            syncStatus = outcome.message
+        }
     }
 
     fun refreshCatalogsOnly() {

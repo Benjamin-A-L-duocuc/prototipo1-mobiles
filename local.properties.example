@@ -1,0 +1,6 @@
+# Copy the values you need into the real local.properties (which is gitignored).
+# Android emulator:
+acis.backend.url=http://10.0.2.2:8000
+# VS Code forwarded port (paste the Forwarded Address):
+# acis.backend.url=https://xxxx-8000.devtunnels.ms
+acis.api.key=acis-dev-key

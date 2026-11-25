@@ -21,7 +21,6 @@ import androidx.compose.ui.unit.sp
 import com.example.myapplication.navigation.Rutas
 import com.example.myapplication.ui.components.PhoneScreen
 import com.example.myapplication.viewmodel.AppViewModel
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 @Composable
@@ -157,17 +156,19 @@ fun SyncCenterScreen(viewModel: AppViewModel, onNavigate: (String) -> Unit) {
                 }
             }
 
-            if (synced || viewModel.pending == 0) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(Color(0xFF065F46).copy(alpha = 0.3f))
-                        .border(1.dp, Color(0xFF059669), RoundedCornerShape(12.dp))
-                        .padding(12.dp)
-                ) {
-                    Text(text = "No hay registros pendientes en este dispositivo.", color = Color(0xFF6EE7B7), fontSize = 11.sp)
-                }
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(if (viewModel.pending == 0) Color(0xFF065F46).copy(alpha = 0.3f) else Color(0xFF78350F).copy(alpha = 0.3f))
+                    .border(1.dp, if (viewModel.pending == 0) Color(0xFF059669) else Color(0xFFD97706), RoundedCornerShape(12.dp))
+                    .padding(12.dp)
+            ) {
+                Text(
+                    text = viewModel.syncStatus,
+                    color = if (viewModel.pending == 0) Color(0xFF6EE7B7) else Color(0xFFFCD34D),
+                    fontSize = 11.sp
+                )
             }
 
             Button(
@@ -175,7 +176,6 @@ fun SyncCenterScreen(viewModel: AppViewModel, onNavigate: (String) -> Unit) {
                     if (!syncing) {
                         syncing = true
                         scope.launch {
-                            delay(900)
                             viewModel.syncAll()
                             syncing = false
                             synced = true

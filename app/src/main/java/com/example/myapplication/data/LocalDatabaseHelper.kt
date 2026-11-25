@@ -16,6 +16,8 @@ import com.example.myapplication.model.LocalComercial
 import com.example.myapplication.model.Material
 import com.example.myapplication.model.OT
 import com.example.myapplication.model.OtEvento
+import com.example.myapplication.model.OutboxOperation
+import com.example.myapplication.model.ServerChange
 import com.example.myapplication.model.SyncItem
 import com.example.myapplication.model.Tecnico
 import com.example.myapplication.model.UserSession
@@ -25,7 +27,7 @@ class LocalDatabaseHelper(context: Context) : SQLiteOpenHelper(context, DATABASE
 
     companion object {
         private const val DATABASE_NAME = "prototipo_acis.db"
-        private const val DATABASE_VERSION = 7
+        private const val DATABASE_VERSION = 8
 
         private const val TABLE_OT = "ots"
         private const val TABLE_CLIENT = "clients"
@@ -39,6 +41,55 @@ class LocalDatabaseHelper(context: Context) : SQLiteOpenHelper(context, DATABASE
         private const val TABLE_EVENT = "ot_events"
         private const val TABLE_ACTIVITY = "ot_activities"
         private const val TABLE_CONFORMITY = "ot_conformities"
+        private const val TABLE_OUTBOX = "outbox"
+        private const val TABLE_SYNC_META = "sync_meta"
+
+        // entity name -> primary key column. Kept in sync with backend/db.py.
+        private val SYNC_TABLES = linkedMapOf(
+            TABLE_OT to "id",
+            TABLE_CLIENT to "id",
+            TABLE_LOCATION to "id",
+            TABLE_EQUIPMENT to "id",
+            TABLE_MATERIAL to "id",
+            TABLE_SYNC to "id",
+            TABLE_USER to "id",
+            TABLE_EVIDENCE to "id",
+            TABLE_CHECKIN to "ot_id",
+            TABLE_EVENT to "id",
+            TABLE_ACTIVITY to "id",
+            TABLE_CONFORMITY to "ot_id"
+        )
+
+        // Columns mirrored to/from the microservice. Server-owned columns are added separately.
+        private val SYNC_COLUMNS = mapOf(
+            TABLE_OT to listOf(
+                "id", "cliente", "local", "direccion", "equipo", "equipoId", "tipo", "prioridad",
+                "estado", "sla", "distancia", "descripcion", "exterior", "cliente_id", "local_id",
+                "tecnico_id", "programada_para", "creada_en", "aceptada_en", "check_in_en",
+                "check_out_en", "cerrada_en", "conformada_en", "diagnostico"
+            ),
+            TABLE_CLIENT to listOf("id", "nombre", "contacto", "email", "telefono", "activo"),
+            TABLE_LOCATION to listOf("id", "cliente_id", "nombre", "direccion", "comuna", "latitud", "longitud", "activo"),
+            TABLE_EQUIPMENT to listOf("id", "local_id", "nombre", "tipo", "exterior", "ultima_mantencion", "activo"),
+            TABLE_MATERIAL to listOf("id", "ot_id", "nombre", "cantidad", "unidad"),
+            TABLE_SYNC to listOf("id", "tipo", "detalle", "icono"),
+            TABLE_USER to listOf(
+                "id", "username", "role", "name", "password_hash", "telefono", "disponible", "activo", "cliente_id"
+            ),
+            TABLE_EVIDENCE to listOf("id", "ot_id", "path", "created_at", "comentario"),
+            TABLE_CHECKIN to listOf("ot_id", "latitude", "longitude", "accuracy", "created_at", "source"),
+            TABLE_EVENT to listOf("id", "ot_id", "tipo", "actor", "detalle", "created_at"),
+            TABLE_ACTIVITY to listOf("id", "ot_id", "descripcion", "completada", "created_at"),
+            TABLE_CONFORMITY to listOf("ot_id", "firmante", "observacion", "conforme", "created_at")
+        )
+
+        private val INTEGER_COLUMNS = setOf(
+            "id", "cliente_id", "local_id", "tecnico_id", "programada_para", "creada_en",
+            "aceptada_en", "check_in_en", "check_out_en", "cerrada_en", "conformada_en",
+            "exterior", "activo", "disponible", "cantidad", "completada", "conforme",
+            "created_at", "server_version", "updated_at"
+        )
+        private val REAL_COLUMNS = setOf("latitud", "longitud", "latitude", "longitude", "accuracy")
     }
 
     override fun onCreate(db: SQLiteDatabase) {
@@ -74,6 +125,9 @@ class LocalDatabaseHelper(context: Context) : SQLiteOpenHelper(context, DATABASE
         }
         if (oldVersion < 7) {
             migrateToV7(db)
+        }
+        if (oldVersion < 8) {
+            migrateToV8(db)
         }
     }
 
@@ -232,6 +286,7 @@ class LocalDatabaseHelper(context: Context) : SQLiteOpenHelper(context, DATABASE
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_events_ot ON $TABLE_EVENT(ot_id)")
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_activities_ot ON $TABLE_ACTIVITY(ot_id)")
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_materials_ot ON $TABLE_MATERIAL(ot_id)")
+        createSyncInfrastructure(db, backfill = false)
     }
 
     private fun migrateToV7(db: SQLiteDatabase) {
@@ -312,6 +367,112 @@ class LocalDatabaseHelper(context: Context) : SQLiteOpenHelper(context, DATABASE
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_events_ot ON $TABLE_EVENT(ot_id)")
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_activities_ot ON $TABLE_ACTIVITY(ot_id)")
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_materials_ot ON $TABLE_MATERIAL(ot_id)")
+    }
+
+    private fun migrateToV8(db: SQLiteDatabase) {
+        createSyncInfrastructure(db, backfill = true)
+    }
+
+    /**
+     * Adds sync metadata, the durable outbox and the triggers that turn every
+     * ordinary local write into a pending server operation. Triggers are used
+     * instead of ViewModel calls so no write path can forget to queue its work.
+     */
+    private fun createSyncInfrastructure(db: SQLiteDatabase, backfill: Boolean) {
+        SYNC_TABLES.keys.forEach { table ->
+            addColumnIfMissing(db, table, "server_version", "INTEGER NOT NULL DEFAULT 0")
+            addColumnIfMissing(db, table, "updated_at", "INTEGER NOT NULL DEFAULT 0")
+        }
+        addColumnIfMissing(db, TABLE_EVIDENCE, "remote_id", "TEXT NOT NULL DEFAULT ''")
+        addColumnIfMissing(db, TABLE_EVIDENCE, "remote_path", "TEXT NOT NULL DEFAULT ''")
+
+        db.execSQL("""
+            CREATE TABLE IF NOT EXISTS $TABLE_OUTBOX (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                op_id TEXT NOT NULL UNIQUE,
+                entity TEXT NOT NULL,
+                entity_id TEXT NOT NULL,
+                action TEXT NOT NULL,
+                queued_at INTEGER NOT NULL,
+                attempts INTEGER NOT NULL DEFAULT 0,
+                last_error TEXT NOT NULL DEFAULT '',
+                remote_id TEXT NOT NULL DEFAULT '',
+                remote_path TEXT NOT NULL DEFAULT ''
+            )
+        """)
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_outbox_pending ON $TABLE_OUTBOX(action, entity, entity_id)")
+        db.execSQL("""
+            CREATE TABLE IF NOT EXISTS $TABLE_SYNC_META (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            )
+        """)
+        db.execSQL("INSERT OR IGNORE INTO $TABLE_SYNC_META(key, value) VALUES ('suppress_outbox', '0')")
+        db.execSQL("INSERT OR IGNORE INTO $TABLE_SYNC_META(key, value) VALUES ('pull_cursor', '0')")
+
+        outboxTriggers().forEach { db.execSQL(it) }
+        if (backfill) backfillOutbox(db)
+    }
+
+    private fun outboxTriggers(): List<String> {
+        val statements = mutableListOf<String>()
+        SYNC_TABLES.forEach { (table, key) ->
+            val evidenceInsert = if (table == TABLE_EVIDENCE) "NEW.remote_id, NEW.remote_path" else "NULL, NULL"
+            val evidenceDelete = if (table == TABLE_EVIDENCE) "OLD.remote_id, OLD.remote_path" else "NULL, NULL"
+            val guard = """
+                WHEN (SELECT value FROM $TABLE_SYNC_META WHERE key = 'suppress_outbox') IS NULL
+                  OR (SELECT value FROM $TABLE_SYNC_META WHERE key = 'suppress_outbox') <> '1'
+            """.trimIndent()
+            statements += """
+                CREATE TRIGGER IF NOT EXISTS outbox_${table}_ai AFTER INSERT ON $table
+                $guard
+                BEGIN
+                    INSERT INTO $TABLE_OUTBOX(op_id, entity, entity_id, action, queued_at, remote_id, remote_path)
+                    VALUES (lower(hex(randomblob(16))), '$table', CAST(NEW.$key AS TEXT), 'upsert',
+                            CAST(strftime('%s', 'now') AS INTEGER) * 1000, $evidenceInsert);
+                END
+            """.trimIndent()
+            statements += """
+                CREATE TRIGGER IF NOT EXISTS outbox_${table}_au AFTER UPDATE ON $table
+                $guard
+                BEGIN
+                    INSERT INTO $TABLE_OUTBOX(op_id, entity, entity_id, action, queued_at, remote_id, remote_path)
+                    VALUES (lower(hex(randomblob(16))), '$table', CAST(NEW.$key AS TEXT), 'upsert',
+                            CAST(strftime('%s', 'now') AS INTEGER) * 1000, $evidenceInsert);
+                END
+            """.trimIndent()
+            statements += """
+                CREATE TRIGGER IF NOT EXISTS outbox_${table}_ad AFTER DELETE ON $table
+                $guard
+                BEGIN
+                    INSERT INTO $TABLE_OUTBOX(op_id, entity, entity_id, action, queued_at, remote_id, remote_path)
+                    VALUES (lower(hex(randomblob(16))), '$table', CAST(OLD.$key AS TEXT), 'delete',
+                            CAST(strftime('%s', 'now') AS INTEGER) * 1000, $evidenceDelete);
+                END
+            """.trimIndent()
+        }
+        return statements
+    }
+
+    /** One-time queue of pre-v8 rows so an upgraded installation still seeds the server. */
+    private fun backfillOutbox(db: SQLiteDatabase) {
+        val done = db.rawQuery(
+            "SELECT value FROM $TABLE_SYNC_META WHERE key = 'outbox_backfilled'", null
+        ).use { it.moveToFirst() && it.getString(0) == "1" }
+        if (done) return
+
+        SYNC_TABLES.forEach { (table, key) ->
+            val extras = if (table == TABLE_EVIDENCE) "remote_id, remote_path" else "'', ''"
+            db.execSQL("""
+                INSERT OR IGNORE INTO $TABLE_OUTBOX(
+                    op_id, entity, entity_id, action, queued_at, attempts, last_error, remote_id, remote_path
+                )
+                SELECT 'bootstrap_${table}_' || CAST($key AS TEXT), '$table', CAST($key AS TEXT), 'upsert',
+                       CAST(strftime('%s', 'now') AS INTEGER) * 1000, 0, '', $extras
+                FROM $table
+            """)
+        }
+        db.execSQL("INSERT OR REPLACE INTO $TABLE_SYNC_META(key, value) VALUES ('outbox_backfilled', '1')")
     }
 
     private fun addColumnIfMissing(db: SQLiteDatabase, table: String, column: String, definition: String) {
@@ -1052,6 +1213,183 @@ class LocalDatabaseHelper(context: Context) : SQLiteOpenHelper(context, DATABASE
         if (ot.cerradaEn == null) putNull("cerrada_en") else put("cerrada_en", ot.cerradaEn)
         if (ot.conformadaEn == null) putNull("conformada_en") else put("conformada_en", ot.conformadaEn)
         put("diagnostico", ot.diagnostico)
+    }
+
+    // ---------- Sync support ----------
+
+    fun getPendingOutboxOperations(limit: Int): List<OutboxOperation> {
+        val list = mutableListOf<OutboxOperation>()
+        readableDatabase.rawQuery(
+            "SELECT * FROM $TABLE_OUTBOX ORDER BY id ASC LIMIT ?", arrayOf(limit.toString())
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                list.add(
+                    OutboxOperation(
+                        opId = cursor.getString(cursor.getColumnIndexOrThrow("op_id")),
+                        entity = cursor.getString(cursor.getColumnIndexOrThrow("entity")),
+                        entityId = cursor.getString(cursor.getColumnIndexOrThrow("entity_id")),
+                        action = cursor.getString(cursor.getColumnIndexOrThrow("action")),
+                        attempts = cursor.getInt(cursor.getColumnIndexOrThrow("attempts")),
+                        lastError = cursor.getString(cursor.getColumnIndexOrThrow("last_error")),
+                        queuedAt = cursor.getLong(cursor.getColumnIndexOrThrow("queued_at")),
+                        remoteId = cursor.getString(cursor.getColumnIndexOrThrow("remote_id")),
+                        remotePath = cursor.getString(cursor.getColumnIndexOrThrow("remote_path"))
+                    )
+                )
+            }
+        }
+        return list
+    }
+
+    fun pendingOutboxCount(): Int = readableDatabase.rawQuery(
+        "SELECT COUNT(*) FROM $TABLE_OUTBOX", null
+    ).use { if (it.moveToFirst()) it.getInt(0) else 0 }
+
+    fun hasPendingOutbox(entity: String, entityId: String): Boolean = readableDatabase.rawQuery(
+        "SELECT COUNT(*) FROM $TABLE_OUTBOX WHERE entity = ? AND entity_id = ?",
+        arrayOf(entity, entityId)
+    ).use { it.moveToFirst() && it.getInt(0) > 0 }
+
+    fun ackOutboxOperation(opId: String) {
+        writableDatabase.delete(TABLE_OUTBOX, "op_id = ?", arrayOf(opId))
+    }
+
+    fun failOutboxOperation(opId: String, error: String) {
+        writableDatabase.execSQL(
+            "UPDATE $TABLE_OUTBOX SET attempts = attempts + 1, last_error = ? WHERE op_id = ?",
+            arrayOf(error.take(300), opId)
+        )
+    }
+
+    fun getSyncCursor(): Long = readableDatabase.rawQuery(
+        "SELECT value FROM $TABLE_SYNC_META WHERE key = 'pull_cursor'", null
+    ).use { if (it.moveToFirst()) it.getString(0).toLongOrNull() ?: 0L else 0L }
+
+    fun setSyncCursor(value: Long) = setSyncCursor(writableDatabase, value)
+
+    private fun setSyncCursor(db: SQLiteDatabase, value: Long) {
+        db.execSQL(
+            "INSERT OR REPLACE INTO $TABLE_SYNC_META(key, value) VALUES ('pull_cursor', ?)",
+            arrayOf(value.toString())
+        )
+    }
+
+    fun getEntitySnapshot(entity: String, entityId: String): Map<String, Any?>? {
+        val key = SYNC_TABLES[entity] ?: return null
+        val columns = SYNC_COLUMNS[entity] ?: return null
+        var result: Map<String, Any?>? = null
+        readableDatabase.rawQuery(
+            "SELECT ${columns.joinToString(",")} FROM $entity WHERE $key = ?", arrayOf(entityId)
+        ).use { cursor ->
+            if (cursor.moveToFirst()) {
+                val values = linkedMapOf<String, Any?>()
+                columns.forEach { column -> values[column] = readSyncValue(cursor, column) }
+                result = values
+            }
+        }
+        return result
+    }
+
+    fun setEvidenceRemote(localId: Long, remoteId: String, remotePath: String) {
+        val db = writableDatabase
+        withSuppressedOutbox(db) {
+            db.execSQL(
+                "UPDATE $TABLE_EVIDENCE SET remote_id = ?, remote_path = ?, updated_at = ? WHERE id = ?",
+                arrayOf<Any>(remoteId, remotePath, System.currentTimeMillis(), localId.toString())
+            )
+        }
+    }
+
+    fun clearSyncItemsAfterSync() {
+        val db = writableDatabase
+        withSuppressedOutbox(db) { db.delete(TABLE_SYNC, null, null) }
+    }
+
+    /** Applies server changes without echoing them back as new local operations. */
+    fun applyServerChanges(changes: List<ServerChange>) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            withSuppressedOutbox(db, endTransaction = false) {
+                changes.forEach { change -> applyOneServerChange(db, change) }
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            runCatching {
+                db.execSQL("UPDATE $TABLE_SYNC_META SET value = '0' WHERE key = 'suppress_outbox'")
+            }
+            db.endTransaction()
+        }
+    }
+
+    private fun withSuppressedOutbox(db: SQLiteDatabase, endTransaction: Boolean = true, block: () -> Unit) {
+        db.execSQL("INSERT OR REPLACE INTO $TABLE_SYNC_META(key, value) VALUES ('suppress_outbox', '1')")
+        try {
+            block()
+        } finally {
+            runCatching {
+                db.execSQL("UPDATE $TABLE_SYNC_META SET value = '0' WHERE key = 'suppress_outbox'")
+            }
+            if (endTransaction && db.inTransaction()) db.endTransaction()
+        }
+    }
+
+    private fun applyOneServerChange(db: SQLiteDatabase, change: ServerChange) {
+        val key = SYNC_TABLES[change.entity] ?: return
+        val allowed = (SYNC_COLUMNS[change.entity].orEmpty() + listOf("server_version", "updated_at")).toSet()
+        if (change.action == "delete") {
+            db.delete(change.entity, "$key = ?", arrayOf(change.entityId))
+        } else {
+            val values = ContentValues()
+            change.payload.forEach { (column, value) ->
+                if (column in allowed) values.putSyncValue(column, value)
+            }
+            if (!values.containsKey(key)) {
+                val keyValue = SYNC_COLUMNS[change.entity].orEmpty()
+                    .firstOrNull { it == key }
+                    ?.let { change.payload[it] }
+                if (keyValue != null) values.putSyncValue(key, keyValue)
+            }
+            if (change.entity == TABLE_EVIDENCE && values.containsKey("path")) {
+                val localPath = readableDatabase.rawQuery(
+                    "SELECT path FROM $TABLE_EVIDENCE WHERE id = ?", arrayOf(change.entityId)
+                ).use { if (it.moveToFirst()) it.getString(0) else null }
+                if (!localPath.isNullOrBlank()) values.put("path", localPath)
+            }
+            if (db.update(change.entity, values, "$key = ?", arrayOf(change.entityId)) == 0) {
+                db.insertWithOnConflict(change.entity, null, values, SQLiteDatabase.CONFLICT_REPLACE)
+            }
+        }
+        setSyncCursor(db, change.cursor)
+    }
+
+    private fun readSyncValue(cursor: Cursor, column: String): Any? {
+        val index = cursor.getColumnIndex(column)
+        if (index < 0 || cursor.isNull(index)) return null
+        return when (column) {
+            in INTEGER_COLUMNS -> cursor.getLong(index)
+            in REAL_COLUMNS -> cursor.getDouble(index)
+            else -> cursor.getString(index)
+        }
+    }
+
+    private fun ContentValues.putSyncValue(column: String, value: Any?) {
+        if (value == null) {
+            putNull(column)
+            return
+        }
+        when (column) {
+            in INTEGER_COLUMNS -> when (value) {
+                is Number -> put(column, value.toLong())
+                is Boolean -> put(column, if (value) 1L else 0L)
+                else -> put(column, value.toString().toLongOrNull() ?: 0L)
+            }
+            in REAL_COLUMNS -> when (value) {
+                is Number -> put(column, value.toDouble())
+                else -> put(column, value.toString().toDoubleOrNull() ?: 0.0)
+            }
+            else -> put(column, value.toString())
+        }
     }
 
     private fun Cursor.getNullableLong(column: String): Long? {
