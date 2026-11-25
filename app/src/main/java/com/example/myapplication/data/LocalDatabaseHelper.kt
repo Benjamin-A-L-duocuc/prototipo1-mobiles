@@ -417,8 +417,12 @@ class LocalDatabaseHelper(context: Context) : SQLiteOpenHelper(context, DATABASE
     private fun outboxTriggers(): List<String> {
         val statements = mutableListOf<String>()
         SYNC_TABLES.forEach { (table, key) ->
-            val evidenceInsert = if (table == TABLE_EVIDENCE) "NEW.remote_id, NEW.remote_path" else "NULL, NULL"
-            val evidenceDelete = if (table == TABLE_EVIDENCE) "OLD.remote_id, OLD.remote_path" else "NULL, NULL"
+            val evidenceInsert = if (table == TABLE_EVIDENCE) {
+                "COALESCE(NEW.remote_id, ''), COALESCE(NEW.remote_path, '')"
+            } else "'', ''"
+            val evidenceDelete = if (table == TABLE_EVIDENCE) {
+                "COALESCE(OLD.remote_id, ''), COALESCE(OLD.remote_path, '')"
+            } else "'', ''"
             val guard = """
                 WHEN (SELECT value FROM $TABLE_SYNC_META WHERE key = 'suppress_outbox') IS NULL
                   OR (SELECT value FROM $TABLE_SYNC_META WHERE key = 'suppress_outbox') <> '1'
