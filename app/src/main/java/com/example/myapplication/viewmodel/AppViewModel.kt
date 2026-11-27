@@ -26,9 +26,11 @@ import com.example.myapplication.navigation.Rutas
 import com.example.myapplication.util.NetworkMonitor
 import com.example.myapplication.util.SyncEngine
 import java.io.File
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val repository = OtRepository(application)
@@ -437,7 +439,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
         syncMutex.withLock {
             syncStatus = "Sincronizando con el microservicio..."
-            val outcome: SyncOutcome = syncEngine.syncNow("acis-${currentUserUsername.ifBlank { "device" }}")
+            val outcome: SyncOutcome = withContext(Dispatchers.IO) {
+                syncEngine.syncNow("acis-${currentUserUsername.ifBlank { "device" }}")
+            }
             if (outcome.ok) repository.clearSyncItemsAfterSync()
             refreshSyncState()
             syncStatus = outcome.message
