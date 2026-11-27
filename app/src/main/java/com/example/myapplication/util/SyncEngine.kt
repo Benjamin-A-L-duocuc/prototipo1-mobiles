@@ -1,5 +1,6 @@
 package com.example.myapplication.util
 
+import android.util.Log
 import com.example.myapplication.BuildConfig
 import com.example.myapplication.data.repository.OtRepository
 import com.example.myapplication.model.OutboxOperation
@@ -38,6 +39,7 @@ class SyncEngine(private val repository: OtRepository) {
         }
 
         val ops = repository.getPendingOutboxOperations(MAX_BATCH)
+        Log.i(TAG, "syncNow: url=$baseUrl pending=${ops.size}")
         var accepted = 0
         var rejected = 0
         val errors = mutableListOf<String>()
@@ -52,9 +54,11 @@ class SyncEngine(private val repository: OtRepository) {
                     sendable += op to built
                 }
             } catch (e: Exception) {
+                val detail = describe(e)
+                Log.e(TAG, "buildOperation failed for ${op.entity}/${op.entityId}: $detail", e)
                 rejected++
-                errors += "${op.entity}/${op.entityId}: ${e.message ?: "error local"}"
-                repository.failOutboxOperation(op.opId, e.message ?: "Error local")
+                errors += "${op.entity}/${op.entityId}: $detail"
+                repository.failOutboxOperation(op.opId, detail)
             }
         }
 
@@ -97,12 +101,14 @@ class SyncEngine(private val repository: OtRepository) {
                     }
                 }
             } catch (e: Exception) {
-                sendable.forEach { (op, _) -> repository.failOutboxOperation(op.opId, e.message ?: "Error de red") }
+                val detail = describe(e)
+                Log.e(TAG, "push failed: $detail", e)
+                sendable.forEach { (op, _) -> repository.failOutboxOperation(op.opId, detail) }
                 return SyncOutcome(
                     ok = false,
                     pushed = ops.size,
                     rejected = rejected + sendable.size,
-                    message = "No se pudo contactar al microservicio: ${e.message ?: "error de red"}"
+                    message = "No se pudo contactar al microservicio: $detail"
                 )
             }
         }
@@ -110,12 +116,14 @@ class SyncEngine(private val repository: OtRepository) {
         val pulled = try {
             pullChanges()
         } catch (e: Exception) {
+            val detail = describe(e)
+            Log.e(TAG, "pull failed: $detail", e)
             return SyncOutcome(
                 ok = false,
                 pushed = ops.size,
                 accepted = accepted,
                 rejected = rejected,
-                message = "Datos enviados, pero no se pudo descargar: ${e.message ?: "error de red"}"
+                message = "Datos enviados, pero no se pudo descargar: $detail"
             )
         }
 
@@ -267,10 +275,15 @@ class SyncEngine(private val repository: OtRepository) {
         connection.setRequestProperty("Accept", "application/json")
         try {
             val response = body(connection)
-            if (connection.responseCode >= 400) {
-                throw IllegalStateException("HTTP ${connection.responseCode}: ${response.optString("detail", "error")}")
+            val status = connection.responseCode
+            Log.d(TAG, "$method $path -> HTTP $status")
+            if (status >= 400) {
+                throw IllegalStateException("HTTP $status: ${response.optString("detail", "error")}")
             }
             return response
+        } catch (e: Exception) {
+            Log.e(TAG, "$method $path failed: ${describe(e)}", e)
+            throw e
         } finally {
             connection.disconnect()
         }
@@ -279,6 +292,9 @@ class SyncEngine(private val repository: OtRepository) {
     private fun readJson(connection: HttpURLConnection): JSONObject {
         val stream = if (connection.responseCode < 400) connection.inputStream else connection.errorStream
         val text = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+        if (text.isNotBlank() && !text.trimStart().startsWith("{")) {
+            Log.w(TAG, "Non-JSON response (${text.length} chars): ${text.take(200)}")
+        }
         return if (text.isBlank()) JSONObject() else JSONObject(text)
     }
 
@@ -294,7 +310,11 @@ class SyncEngine(private val repository: OtRepository) {
     }
 
     companion object {
+        private const val TAG = "ACIS_SYNC"
         private const val MAX_BATCH = 200
         private const val PULL_LIMIT = 200
+
+        private fun describe(error: Throwable): String =
+            "${error.javaClass.name}: ${error.message ?: "(sin mensaje)"}"
     }
 }

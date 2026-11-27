@@ -54,7 +54,7 @@ import com.example.myapplication.navigation.Rutas
 import com.example.myapplication.ui.components.PhoneScreen
 import com.example.myapplication.ui.components.StatusBadge
 import com.example.myapplication.util.LocationProvider
-import com.example.myapplication.util.LocationResult
+import com.example.myapplication.model.LocationResult
 import com.example.myapplication.util.formatAccuracy
 import com.example.myapplication.util.formatCoordinate
 import com.example.myapplication.util.formatDateTime

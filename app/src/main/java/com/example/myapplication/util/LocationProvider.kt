@@ -11,15 +11,10 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Looper
 import androidx.core.content.ContextCompat
+import com.example.myapplication.model.LocationResult
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.suspendCancellableCoroutine
-
-data class LocationResult(
-    val location: Location,
-    val source: String,
-    val fromCache: Boolean
-)
 
 class LocationProvider(private val context: Context) {
     private val locationManager = context.getSystemService(Context.LOCATION_SERVICE) as LocationManager
