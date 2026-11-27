@@ -34,12 +34,30 @@ The case and rubric files were removed from tracking in commit `145c8a9` ("chore
 - Kotlin `2.2.10`, AGP `9.3.3`, Gradle wrapper `9.8.2`.
 - Jetpack Compose with Material 3 (BOM `2026.02.01`), Navigation Compose `2.7.7`, icons-extended.
 - Android: local SQLite through `SQLiteOpenHelper`, `HttpURLConnection` + `org.json` for sync (no third-party HTTP dependency).
-- Backend: Python 3.12, FastAPI, Pydantic, standard-library `sqlite3` (WAL), uvicorn, pytest.
+- Backend: Python 3.14, FastAPI, Pydantic, standard-library `sqlite3` (WAL), uvicorn, pytest.
 - MVVM with `AndroidViewModel` + `StateFlow`/Compose state; synchronous repository calls on the caller's coroutine/dispatcher.
 - `compileSdk` via `release(37)`, `targetSdk` 37, `minSdk` 24; Java source/target compatibility 11. The README previously recommended JDK 17 or newer to run Gradle.
 - `namespace` and `applicationId`: `com.example.myapplication`; app label `ACIS Servicios Técnicos`; version 1.0 (code 1).
 - Configuration cache is enabled; no custom lint rules or baseline exist (`lintDebug` is available as a standard AGP task).
 - Commands: `.\gradlew.bat assembleDebug`, `.\gradlew.bat testDebugUnitTest`. Debug APK path: `app/build/outputs/apk/debug/app-debug.apk`.
+
+### Capturing logcat errors
+
+`scripts/capture-logcat.ps1` writes the app's recent logs and crash stack traces to `logs/logcat.txt` (git-ignored) so they can be inspected after a failure:
+
+```powershell
+# One-shot snapshot of the app's logs + crash blocks
+powershell -ExecutionPolicy Bypass -File scripts/capture-logcat.ps1
+
+# Clear the buffers, then stream live until Ctrl+C
+powershell -ExecutionPolicy Bypass -File scripts/capture-logcat.ps1 -Clear -Follow
+
+# Include every app's crashes and global error logs (noisy)
+powershell -ExecutionPolicy Bypass -File scripts/capture-logcat.ps1 -All
+```
+
+The script resolves `adb` from `local.properties` (`sdk.dir`), `ANDROID_HOME`, or `PATH`, and requires the phone to be connected with USB debugging.
+
 
 ## 3. Architecture and navigation
 
@@ -143,7 +161,7 @@ The phone does **not** connect to the PC by USB for sync. USB is only for instal
 
 `phone (app) → https://<forwarded-url> → VS Code tunnel → backend on PC at 127.0.0.1:8000`
 
-1. In `backend/`: `python -m venv .venv`, `.\.venv\Scripts\Activate.ps1`, `pip install -r requirements.txt`, `uvicorn main:app --reload --host 127.0.0.1 --port 8000`.
+1. In `backend/`: `python -m venv .venv`, `.\.venv\Scripts\Activate.ps1`, `python -m pip install -r requirements.txt`, `python -m uvicorn main:app --reload --host 127.0.0.1 --port 8000`.
 2. In VS Code **Terminal → Ports**: forward `8000`, set visibility to **Public** (a native Android app cannot do the Microsoft private-tunnel login), and copy the **Forwarded Address**.
 3. Put that URL into `local.properties` as `acis.backend.url=https://...` (see `local.properties.example`); keep `acis.api.key=acis-dev-key` or set `ACIS_API_KEY` to match on the server.
 4. Install the debug APK and use the app normally. Offline writes stay queued; reconnecting triggers an automatic sync, or use **Sincronización → Sincronizar ahora**.

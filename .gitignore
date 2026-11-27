@@ -18,6 +18,9 @@ context(gitignoreit)/
 app/context/
 context/
 
+# Local logcat captures
+/logs/
+
 # Local backend runtime
 backend/.venv/
 backend/data/

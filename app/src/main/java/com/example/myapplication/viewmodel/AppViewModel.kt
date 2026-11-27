@@ -178,7 +178,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun refreshSyncState() {
-        refreshSyncState()
         pending = repository.pendingOutboxCount()
     }
 
