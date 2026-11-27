@@ -4,13 +4,17 @@ Local microservice that acts as the authoritative database once the phone is onl
 
 ## Run locally
 
+Requires Python 3.13+ (verified on 3.14).
+
 ```powershell
 cd backend
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
-pip install -r requirements.txt
-uvicorn main:app --reload --host 127.0.0.1 --port 8000
+python -m pip install -r requirements.txt
+python -m uvicorn main:app --reload --host 127.0.0.1 --port 8000
 ```
+
+If `python -m uvicorn` reports `No module named uvicorn`, the virtual environment is active but its dependencies were never installed: run `python -m pip install -r requirements.txt` again.
 
 - API docs: `http://127.0.0.1:8000/docs`
 - Health check: `http://127.0.0.1:8000/health`
