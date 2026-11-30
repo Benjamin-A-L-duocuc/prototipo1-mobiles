@@ -170,6 +170,32 @@ The forwarded URL changes when the tunnel is recreated; change the config, not K
 
 Endpoints: `GET /health`, `POST /sync/push` (per-item results + idempotency by `op_id`), `GET /sync/pull?since=<cursor>&limit=<n>`, `POST /evidence/{ot_id}` (multipart JPEG).
 
+### Troubleshooting sync
+
+- `acis.backend.url` from `local.properties` is compiled into `BuildConfig.ACIS_BACKEND_URL`. After changing it you must rebuild and reinstall (`.\gradlew.bat :app:installDebug`). Android Studio's Apply Changes cannot update it because it is an inlined constant, so a stale APK keeps using the old URL.
+- The sync network call runs off the UI thread (`withContext(Dispatchers.IO)` in `AppViewModel.syncAll`). Running it on the main thread throws `NetworkOnMainThreadException` (whose message is `null`), which the UI reports as "No se pudo contactar al microservicio: error de red".
+- The real error is in logcat: `adb logcat -s ACIS_SYNC` prints the base URL, each HTTP method/path, the response code, and the full exception stack trace.
+
+### Inspecting the server data
+
+The microservice keeps everything in `backend/data/acis.db` (SQLite, WAL mode); photos are in `backend/data/evidence/`. You can inspect it three ways:
+
+- **GUI:** open `backend/data/acis.db` with [DB Browser for SQLite](https://sqlitebrowser.org/).
+- **API:** `GET /sync/pull?since=0&limit=500` with header `X-API-Key: acis-dev-key` returns every logged change as JSON (`http://127.0.0.1:8000/docs` is interactive).
+- **Python (table row counts):**
+  ```powershell
+  @'
+  import sqlite3
+  c = sqlite3.connect("backend/data/acis.db")
+  for (t,) in c.execute("select name from sqlite_master where type='table' and name not like 'sqlite_%' order by name"):
+      print(t, c.execute("select count(*) from " + t).fetchone()[0])
+  '@ | backend\.venv\Scripts\python.exe -
+  ```
+
+### Multiple devices
+
+Every device points at the same `acis.backend.url` + `acis.api.key`, so they share one server database. Each device keeps its own local SQLite/outbox, pushes its operations (deduplicated by `op_id`), then pulls changes after its own cursor (`/sync/pull?since=`). Changes from device A are therefore downloaded by device B on its next sync and vice versa. The server owns `server_version`/`updated_at` and increments the version on each accepted write, so the last accepted write wins per row. The server must stay running for devices to converge.
+
 ## 9. Tests and verification status
 
 - `ValidatorsTest`: 6 tests (login fields and evidence comment).

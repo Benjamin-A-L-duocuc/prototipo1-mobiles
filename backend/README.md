@@ -39,6 +39,26 @@ The forwarded URL may change when the tunnel is recreated; change the config val
 - `GET /sync/pull?since=<cursor>&limit=<n>` — changes after a cursor, with `next_cursor`.
 - `POST /evidence/{ot_id}` — multipart photo upload; stores the file and an `evidence` row.
 
+## Inspecting the data
+
+Everything is stored in `backend/data/acis.db` (SQLite, WAL mode) and photos in `backend/data/evidence/`.
+
+- Open the file with [DB Browser for SQLite](https://sqlitebrowser.org/) for a GUI.
+- Or use the API: `GET /sync/pull?since=0&limit=500` with `X-API-Key` returns the full change log as JSON; interactive docs at `http://127.0.0.1:8000/docs`.
+- Or print row counts per table:
+  ```powershell
+  @'
+  import sqlite3
+  c = sqlite3.connect("backend/data/acis.db")
+  for (t,) in c.execute("select name from sqlite_master where type='table' and name not like 'sqlite_%' order by name"):
+      print(t, c.execute("select count(*) from " + t).fetchone()[0])
+  '@ | .\.venv\Scripts\python.exe -
+  ```
+
+## Multiple devices
+
+All devices configured with the same `acis.backend.url` and `acis.api.key` share this one database. Each device pushes its own queued operations (deduplicated by `op_id`) and pulls changes after its own cursor, so writes from one device appear on the others after they sync. `server_version`/`updated_at` are server-owned and bumped on every accepted write (last accepted write wins per row). Keep `uvicorn` running for devices to converge.
+
 ## Tests
 
 ```powershell
